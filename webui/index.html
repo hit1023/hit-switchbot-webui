@@ -175,6 +175,12 @@
     <div class="section-header"><h2>ライト</h2></div>
     <div class="grid" id="light-grid"></div>
 
+    <div class="section-header"><h2>プラグ</h2></div>
+    <div class="grid" id="plug-grid"></div>
+
+    <div class="section-header"><h2>温湿度</h2></div>
+    <div class="grid" id="hub2-grid"></div>
+
     <div class="section-header"><h2>ハブ・その他</h2></div>
     <div class="grid" id="other-grid"></div>
 
@@ -284,14 +290,20 @@ document.getElementById('refresh-btn').addEventListener('click', () => { loadDev
 
 // ---------- device rendering ----------
 
-let deviceCache = { locks: [], aircons: [], fans: [], lights: [], others: [] };
+let deviceCache = { locks: [], aircons: [], fans: [], lights: [], plugs: [], hub2s: [], others: [] };
 
 function classify(deviceList, infraredList) {
   const locks = [];
+  const plugs = [];
+  const hub2s = [];
   const others = [];
   for (const d of deviceList) {
     if (d.deviceType && d.deviceType.includes('Lock')) {
       locks.push(d);
+    } else if (d.deviceType && d.deviceType.includes('Plug')) {
+      plugs.push(d);
+    } else if (d.deviceType === 'Hub 2') {
+      hub2s.push(d);
     } else {
       others.push(d);
     }
@@ -308,18 +320,20 @@ function classify(deviceList, infraredList) {
   const otherIr = (infraredList || []).filter(
     (d) => !aircons.includes(d) && !fans.includes(d) && !lights.includes(d)
   );
-  return { locks, aircons, fans, lights, others: others.concat(otherIr) };
+  return { locks, aircons, fans, lights, plugs, hub2s, others: others.concat(otherIr) };
 }
 
 async function loadDevices() {
   try {
     const data = await api('/devices');
-    const { locks, aircons, fans, lights, others } = classify(data.deviceList || [], data.infraredRemoteList || []);
-    deviceCache = { locks, aircons, fans, lights, others };
+    const { locks, aircons, fans, lights, plugs, hub2s, others } = classify(data.deviceList || [], data.infraredRemoteList || []);
+    deviceCache = { locks, aircons, fans, lights, plugs, hub2s, others };
     renderLocks(locks);
     renderAircons(aircons);
     renderFans(fans);
     renderLights(lights);
+    renderPlugs(plugs);
+    renderHub2s(hub2s);
     renderOthers(others);
   } catch (err) {
     toast(err.message);
@@ -545,6 +559,130 @@ function renderLights(lights) {
       btn.addEventListener('click', () => sendIrCommand(light, btn.dataset.cmd, btn.textContent));
     });
     grid.appendChild(card);
+  }
+}
+
+function renderPlugs(plugs) {
+  const grid = document.getElementById('plug-grid');
+  grid.innerHTML = '';
+  if (plugs.length === 0) {
+    grid.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">プラグデバイスが見つかりません</p>';
+    return;
+  }
+  for (const plug of plugs) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-title">🔌 ${plug.deviceName}</div>
+      <div class="card-sub">${plug.deviceType}</div>
+      <span class="status-badge" id="plug-status-${plug.deviceId}">状態未取得</span>
+      <div class="btn-row">
+        <button class="small" data-action="status">状態確認</button>
+        <button class="small" data-action="turnOn">ON</button>
+        <button class="small secondary" data-action="turnOff">OFF</button>
+      </div>
+    `;
+    card.querySelector('[data-action="status"]').addEventListener('click', () => refreshPlugStatus(plug, true));
+    card.querySelector('[data-action="turnOn"]').addEventListener('click', () => {
+      if (confirm(`${plug.deviceName} を ON にします。よろしいですか？`)) {
+        sendPlugCommand(plug, 'turnOn');
+      }
+    });
+    card.querySelector('[data-action="turnOff"]').addEventListener('click', () => {
+      if (confirm(`${plug.deviceName} を OFF にします。よろしいですか？`)) {
+        sendPlugCommand(plug, 'turnOff');
+      }
+    });
+    grid.appendChild(card);
+    refreshPlugStatus(plug);
+  }
+}
+
+async function refreshPlugStatus(plug, manual = false) {
+  const badge = document.getElementById(`plug-status-${plug.deviceId}`);
+  if (manual) {
+    badge.textContent = '確認中...';
+    badge.className = 'status-badge';
+  }
+  try {
+    const status = await api(`/devices/${plug.deviceId}/status`);
+    const power = (status.power || '').toLowerCase();
+    let label = status.power || '不明';
+    if (power === 'on') {
+      label = typeof status.weight === 'number' ? `ON (${status.weight}W)` : 'ON';
+      badge.className = 'status-badge on';
+    } else if (power === 'off') {
+      label = 'OFF';
+      badge.className = 'status-badge';
+    } else {
+      badge.className = 'status-badge';
+    }
+    badge.textContent = label;
+    if (manual) toast(`${plug.deviceName}: ${label}`);
+  } catch (err) {
+    badge.textContent = '取得失敗';
+    badge.className = 'status-badge';
+    toast(err.message);
+  }
+}
+
+async function sendPlugCommand(plug, command) {
+  try {
+    await api(`/devices/${plug.deviceId}/commands`, {
+      method: 'POST',
+      body: JSON.stringify({ command, parameter: 'default', commandType: 'command', deviceName: plug.deviceName }),
+    });
+    toast(`${plug.deviceName} に ${command === 'turnOn' ? 'ON' : 'OFF'} を送信しました`);
+    setTimeout(() => refreshPlugStatus(plug), 1000);
+    loadLogs();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function renderHub2s(hub2s) {
+  const grid = document.getElementById('hub2-grid');
+  grid.innerHTML = '';
+  if (hub2s.length === 0) {
+    grid.innerHTML = '<p style="color:var(--text-muted);font-size:13px;">ハブ2が見つかりません</p>';
+    return;
+  }
+  for (const hub of hub2s) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-title">🌡️ ${hub.deviceName}</div>
+      <div class="card-sub">${hub.deviceType}</div>
+      <div id="hub2-status-${hub.deviceId}" style="display:flex;gap:16px;align-items:baseline;margin:8px 0;">
+        <span class="status-badge">状態未取得</span>
+      </div>
+      <div class="btn-row">
+        <button class="small" data-action="status">状態確認</button>
+      </div>
+    `;
+    card.querySelector('[data-action="status"]').addEventListener('click', () => refreshHub2Status(hub, true));
+    grid.appendChild(card);
+    refreshHub2Status(hub);
+  }
+}
+
+async function refreshHub2Status(hub, manual = false) {
+  const el = document.getElementById(`hub2-status-${hub.deviceId}`);
+  if (manual) {
+    el.innerHTML = '<span class="status-badge">確認中...</span>';
+  }
+  try {
+    const status = await api(`/devices/${hub.deviceId}/status`);
+    const temp = typeof status.temperature === 'number' ? status.temperature : '--';
+    const hum = typeof status.humidity === 'number' ? status.humidity : '--';
+    el.innerHTML = `
+      <div><span style="font-size:24px;font-weight:600;">${temp}</span><span style="font-size:13px;color:var(--text-muted);margin-left:2px;">℃</span></div>
+      <div><span style="font-size:24px;font-weight:600;">${hum}</span><span style="font-size:13px;color:var(--text-muted);margin-left:2px;">%</span></div>
+    `;
+    if (manual) toast(`${hub.deviceName}: ${temp}℃ / ${hum}%`);
+  } catch (err) {
+    el.innerHTML = '<span class="status-badge">取得失敗</span>';
+    toast(err.message);
   }
 }
 
